@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Penerjemah Bahasa Isyarat SIBI</title>
+<style>
+  body {
+    font-family: 'Segoe UI', Arial, sans-serif;
+    background: #eef3ff;
+    color: #222;
+    margin: 0;
+    padding: 20px;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+  }
+  .container {
+    display: flex;
+    gap: 30px;
+    max-width: 1300px;
+    width: 100%;
+    align-items: flex-start;
+  }
+  .left, .right {
+    flex: 1;
+  }
+  h1, h2, h3 {
+    color: #004aad;
+    text-align: center;
+    margin-bottom: 10px;
+  }
+
+  /* ===== WEBCAM FRAME ===== */
+  #webcam-wrapper {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    max-width: 600px;
+    margin: 0 auto;
+    border: 5px solid #004aad;
+    border-radius: 15px;
+    overflow: hidden;
+    background: #000;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    transition: border 0.2s;
+  }
+  #webcam-wrapper.flash {
+    border-color: #00e676;
+    box-shadow: 0 0 15px #00e676;
+  }
+  #webcam-container canvas {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  #label-container {
+    margin-top: 10px;
+    font-weight: bold;
+    text-align: center;
+    color: #333;
+  }
+
+  /* ===== RIGHT PANEL ===== */
+  #textResult {
+    width: 100%;
+    min-height: 70px;
+    background: #fff;
+    border: 1px solid #ccc;
+    border-radius: 10px;
+    padding: 10px;
+    font-size: 1.3rem;
+    text-align: center;
+    margin-bottom: 10px;
+  }
+  .btn {
+    padding: 8px 14px;
+    margin: 5px;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    color: white;
+    font-size: 15px;
+  }
+  .btn-read { background: #004aad; }
+  .btn-reset { background: #e63946; }
+  .btn-test { background: #009688; }
+  #testInput {
+    width: 100%;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid #ccc;
+    margin: 8px 0;
+    font-size: 1rem;
+  }
+  #debug {
+    background: #f5faff;
+    border: 1px solid #cfe0ff;
+    border-radius: 8px;
+    padding: 8px;
+    font-size: 0.9rem;
+    text-align: left;
+    color: #003366;
+  }
+
+  @media (max-width: 900px) {
+    .container {
+      flex-direction: column;
+      align-items: center;
+    }
+    .left, .right {
+      width: 100%;
+    }
+  }
+</style>
+</head>
+<body>
+  <div class="container">
+    <!-- ===== LEFT PANEL ===== -->
+    <div class="left">
+      <h1>🤖 Penerjemah SIBI</h1>
+      <div id="webcam-wrapper">
+        <div id="webcam-container"></div>
+      </div>
+      <div id="label-container">Memuat model...</div>
+    </div>
+
+    <!-- ===== RIGHT PANEL ===== -->
+    <div class="right">
+      <h2>📝 Hasil Deteksi</h2>
+      <div id="textResult">...</div>
+      <button class="btn btn-read" onclick="speakText()">🔊 Baca Teks</button>
+      <button class="btn btn-reset" onclick="resetText()">🔁 Reset</button>
+
+      <h3>🧪 Uji Coba TTS Manual</h3>
+      <input type="text" id="testInput" placeholder="Ketik teks di sini...">
+      <button class="btn btn-test" onclick="testSpeak()">🔊 Baca Input</button>
+
+      <h3>🔎 Debug</h3>
+      <div id="debug">
+        Label: <span id="debugLabel">-</span><br>
+        Teks: <span id="debugText">-</span><br>
+        Waktu terakhir: <span id="debugTime">-</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== LIBRARY ===== -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+
+  <script>
+    const URL = "./my_model/";
+    let model, webcam, labelContainer, maxPredictions;
+    let fullText = "";
+    let lastPrediction = "";
+    let lastChangeTime = 0;
+    const confirmDelay = 1000;
+    const cooldownDelay = 1200;
+    let cooldownUntil = 0;
+
+    async function init() {
+      try {
+        const modelURL = URL + "model.json";
+        const metadataURL = URL + "metadata.json";
+        model = await tmImage.load(modelURL, metadataURL);
+        maxPredictions = model.getTotalClasses();
+
+        const flip = true;
+        webcam = new tmImage.Webcam(640, 480, flip);
+        await webcam.setup();
+        await webcam.play();
+        window.requestAnimationFrame(loop);
+
+        document.getElementById("webcam-container").appendChild(webcam.canvas);
+        labelContainer = document.getElementById("label-container");
+        labelContainer.innerText = "Model siap. Silakan mulai gestur.";
+      } catch (e) {
+        console.error(e);
+        document.getElementById("label-container").innerText = "Gagal memuat model.";
+      }
+    }
+
+    async function loop() {
+      webcam.update();
+      await predict();
+      window.requestAnimationFrame(loop);
+    }
+
+    async function predict() {
+      if (!model) return;
+      const prediction = await model.predict(webcam.canvas);
+      const best = prediction.reduce((a, b) => a.probability > b.probability ? a : b);
+
+      if (best.probability > 0.85) {
+        const label = best.className.trim().toUpperCase();
+        document.getElementById("debugLabel").innerText = label + " (" + best.probability.toFixed(2) + ")";
+        document.getElementById("debugTime").innerText = new Date().toLocaleTimeString();
+
+        if (Date.now() < cooldownUntil) return;
+
+        if (label !== lastPrediction) {
+          lastPrediction = label;
+          lastChangeTime = Date.now();
+        } else if (Date.now() - lastChangeTime > confirmDelay) {
+          handleGesture(label);
+          lastPrediction = "";
+          cooldownUntil = Date.now() + cooldownDelay;
+        }
+      }
+    }
+
+    function handleGesture(label) {
+      const webcamFrame = document.getElementById("webcam-wrapper");
+      webcamFrame.classList.add("flash");
+      setTimeout(() => webcamFrame.classList.remove("flash"), 150);
+
+      if (label === "SPASI" || label === "SPACE") {
+        fullText += " ";
+      } else if (label === "HAPUS" || label === "DELETE" || label === "BACK") {
+        fullText = fullText.slice(0, -1);
+      } else {
+        const match = label.match(/[A-Z]/i);
+        if (match) fullText += match[0];
+      }
+      updateDisplay();
+    }
+
+    function updateDisplay() {
+      document.getElementById("textResult").innerText = fullText || "...";
+      document.getElementById("debugText").innerText = fullText || "-";
+    }
+
+    function speakText() {
+      if (!fullText.trim()) return;
+      speakNow(fullText.trim());
+    }
+
+    function testSpeak() {
+      const inputText = document.getElementById("testInput").value.trim();
+      if (!inputText) return;
+      speakNow(inputText);
+    }
+
+    function speakNow(text) {
+      const msg = new SpeechSynthesisUtterance(text.toLowerCase());
+      msg.lang = "id-ID";
+      msg.rate = 1;
+      msg.pitch = 1;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(msg);
+    }
+
+    function resetText() {
+      fullText = "";
+      lastPrediction = "";
+      updateDisplay();
+      document.getElementById("testInput").value = "";
+      window.speechSynthesis.cancel();
+    }
+
+    init();
+  </script>
+</body>
+</html>
